@@ -343,6 +343,23 @@ addModuleFromRequest uri version txt = do
         Nothing -> panic "Couldn't get filename" []
   addModule filename ms txt
 
+stripModuleTokens :: FilePath -> WorkerM ()
+stripModuleTokens filename = do
+  let mn = snd (pathToModuleName filename)
+  mods <- use wsModules
+  case mods ^. at mn of
+    Nothing -> pure ()
+    Just mState ->
+      let mState' = mState { _msTokens = emptyPassStatus }
+       in wsModules . at mn .= Just mState'
+
+stripModuleTokensFromRequest :: J.NormalizedUri -> WorkerM ()
+stripModuleTokensFromRequest uri = do
+  let filename = case J.uriToFilePath (J.fromNormalizedUri uri) of
+        Just fp -> fp
+        Nothing -> panic "stripModuleTokensFromRequest" ["Couldn't get filename"]
+  stripModuleTokens filename
+
 -- ----------------------------------------------------------------------------------------
 -- Parsing
 
@@ -556,6 +573,14 @@ worker sst = void $ runWorkerM go (initWorkerState (passState sst))
 
         TokenizeReq uri ver txt -> do
           liftIO $ debugM "worker" "considering tokenization"
+          -- To prevent the server from publishing stale token information, we
+          -- delete existing information from the server before tokenizing anew.
+          -- This implies the server may want/need to wait for token information
+          -- to become available when responding to a semantic token request;
+          -- see `Daedalus.LSP.LanguageFeatures.semanticTokens` for how we
+          -- approach this partiality.
+          stripModuleTokensFromRequest uri
+          publishModules
           startTokenTimer sst uri ver txt
 
         FinishTokenizeReq uri ver txt -> do

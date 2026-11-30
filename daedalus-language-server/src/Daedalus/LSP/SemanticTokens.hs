@@ -13,12 +13,10 @@ import           Daedalus.Panic
 import           Daedalus.SourceRange
 
 import           Daedalus.LSP.Diagnostics (sourceRangeToRange)
-import           Daedalus.LSP.Monad
 
 semanticTokens :: Maybe J.Range -> Maybe J.SemanticTokensClientCapabilities ->
-                  ModuleState -> Maybe J.SemanticTokens
-semanticTokens m_range m_caps ms = do
-  toks <- passStatusToMaybe (ms ^. msTokens)
+                  [Lexeme Token] -> Maybe J.SemanticTokens
+semanticTokens m_range m_caps toks = do
   let toks' = case m_range of
         Nothing -> toks
         Just r  -> filter (flip inRange r . sourceRangeToRange . range) toks
