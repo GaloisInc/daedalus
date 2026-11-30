@@ -170,7 +170,7 @@ markModuleChanged =
 data WorkerState =
   WorkerState { _wsModules     :: ModuleStates
               , _wsDiagnostics :: Map ModuleSource [Diagnostic]
-              , _wsTimerThread :: Maybe (Async ())              
+              , _wsProcessTimerThread :: Maybe (Async ())
               , _wsPassState   :: PassState -- for running the passes in Daedalus
               }
 
@@ -495,19 +495,19 @@ tcModule _mn _ms (m, _) deps = do
 -- -----------------------------------------------------------------------------
 -- Worker thread
 
-cancelTimer :: WorkerM ()
-cancelTimer = do
-  m_a <- use wsTimerThread
+cancelProcessTimer :: WorkerM ()
+cancelProcessTimer = do
+  m_a <- use wsProcessTimerThread
   void $ liftIO $ traverse cancel m_a
-  wsTimerThread .= Nothing
+  wsProcessTimerThread .= Nothing
 
-startTimer :: ServerState -> Int -> WorkerM ()
-startTimer sst ms = do
-  cancelTimer
+startProcessTimer :: ServerState -> Int -> WorkerM ()
+startProcessTimer sst ms = do
+  cancelProcessTimer
   a <- liftIO $ async $ do
     threadDelay (ms * 1000)
-    atomically $ writeTChan (workerChan sst) WakeUpReq
-  wsTimerThread .= Just a
+    atomically $ writeTChan (workerChan sst) FinishProcessReq
+  wsProcessTimerThread .= Just a
 
 publishDiags :: ServerState -> WorkerM ()
 publishDiags sst = do
@@ -534,7 +534,7 @@ worker sst = void $ runWorkerM go (initWorkerState (passState sst))
         ProcessReq uri ver delay txt -> do
           addModuleFromRequest uri ver txt
           publishModules
-          startTimer sst delay
+          startProcessTimer sst delay
 
         TokenizeReq uri ver txt -> do
           addModuleFromRequest uri ver txt
@@ -543,7 +543,7 @@ worker sst = void $ runWorkerM go (initWorkerState (passState sst))
         ClosedReq uri -> do
           let mFilename = J.uriToFilePath (J.fromNormalizedUri uri)
               mModuleName = snd . pathToModuleName <$> mFilename
-          cancelTimer
+          cancelProcessTimer
           case (mFilename, mModuleName) of
             (Just filename, Just mn) -> do
               exists <- liftIO $ doesFileExist filename
@@ -558,8 +558,8 @@ worker sst = void $ runWorkerM go (initWorkerState (passState sst))
           publishModules
           publishDiags sst
           
-        WakeUpReq -> do
-          cancelTimer
+        FinishProcessReq -> do
+          cancelProcessTimer
           runPasses
           publishModules
           publishDiags sst
@@ -567,7 +567,7 @@ worker sst = void $ runWorkerM go (initWorkerState (passState sst))
           modifying wsModules (fmap resetModulePassStatus)
 
         ReconfigureReq -> do
-          cancelTimer
+          cancelProcessTimer
           modifying wsModules
             (fmap markModuleChanged . Map.filter (not . isFileModule . view msSource))
           runPasses
