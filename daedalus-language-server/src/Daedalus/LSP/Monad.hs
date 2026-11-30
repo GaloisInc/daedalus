@@ -69,7 +69,11 @@ data WorkerRequest =
       J.Int32 -- ^ The (LSP-determined) version of the module
       Text -- ^ The contents of the module
   | ClosedReq J.NormalizedUri
-  | WakeUpReq
+  | FinishProcessReq
+  | FinishTokenizeReq
+      J.NormalizedUri
+      J.Int32 -- ^ The (LSP-determined) version of the module
+      Text -- ^ The contents of the module
   | ReconfigureReq
   deriving Show
 

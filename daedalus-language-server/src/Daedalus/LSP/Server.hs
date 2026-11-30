@@ -195,10 +195,10 @@ handle = mconcat
     let uri = doc ^. J.uri . to J.toNormalizedUri
     liftIO $ debugM "reactor.handle" $ "Processing DidChangeTextDocument for: " ++ show uri
 
-    -- It's important that we recompute semantic tokens for a document when it
-    -- changes: clients generally request new semantic token information each
-    -- time a document changes, and if we don't keep up, we'll fulfill those
-    -- requests with stale information.
+    -- It's important that we initiate recomputation of semantic tokens for a
+    -- document when it changes: clients generally request new semantic token
+    -- information each time a document changes, and if we don't keep up, we'll
+    -- fulfill those requests with stale information.
     sst <- ask
     liftIO $ requestTokenizeCurrent sst uri
 
