@@ -4,18 +4,17 @@ module Daedalus.LSP.SemanticTokens (semanticTokens) where
 import           Control.Lens             hiding (op)
 import           Daedalus.Parser.Lexer    (Lexeme (..), Token (..))
 import           Data.Maybe               (mapMaybe)
-import qualified Data.Text                as Text
+import           Data.Text                (Text)
 
 import qualified Language.LSP.Protocol.Types as J
 import qualified Language.LSP.Protocol.Lens  as J
 
-import           Daedalus.Panic
 import           Daedalus.SourceRange
 
 import           Daedalus.LSP.Diagnostics (sourceRangeToRange)
 
 semanticTokens :: Maybe J.Range -> Maybe J.SemanticTokensClientCapabilities ->
-                  [Lexeme Token] -> Maybe J.SemanticTokens
+                  [Lexeme Token] -> Either Text J.SemanticTokens
 semanticTokens m_range m_caps toks = do
   let toks' = case m_range of
         Nothing -> toks
@@ -26,9 +25,7 @@ semanticTokens m_range m_caps toks = do
         Just caps -> J.SemanticTokensLegend (caps ^. J.tokenTypes)
                                             (caps ^. J.tokenModifiers)
 
-  case J.makeSemanticTokens legend (mapMaybe lexemeToSemanticToken toks') of
-    Left err -> panic "makeSemanticTokens" [Text.unpack err]
-    Right r  -> pure r
+  J.makeSemanticTokens legend (mapMaybe lexemeToSemanticToken toks')
 
 lexemeToSemanticToken :: Lexeme Token -> Maybe J.SemanticTokenAbsolute
 lexemeToSemanticToken lexeme = uncurry (J.SemanticTokenAbsolute l c (fromIntegral len)) <$> tokenToSTT (lexemeToken lexeme)

@@ -67,7 +67,11 @@ semanticTokens resp m_range uri = do
     Just (Left err) ->
       resp (Left err)
     Just (Right toks) ->
-      resp (Right (maybeToNull (SI.semanticTokens m_range m_semcaps toks)))
+      case SI.semanticTokens m_range m_semcaps toks of
+        Left err ->
+          resp (Left (J.ResponseError (J.InR J.ErrorCodes_InternalError) err Nothing))
+        Right semtoks ->
+          resp (Right (J.InL semtoks))
 
   where
     fetchTokens =
