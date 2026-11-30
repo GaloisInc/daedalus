@@ -1,4 +1,5 @@
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
+{-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RankNTypes #-}
@@ -116,10 +117,11 @@ requestTokenizeCurrent sst uri = do
 
 -- The workflow is this:
 -- 1. A message comes in telling us about a change to a file
--- 2. We lex the file and the set a wakeup for later (to debounce)
--- 3. Upon a wakeup, we parse any modules that need it, then scope/tc/etc as required.
+-- 2. We set a wakeup for later (to debounce)
+-- 3. Upon a wakeup, we lex the module
 
 -- Notes:
+-- + Parsing and {scope,type}checking occur only save, rather than on file change.
 -- + When a dep. changes we need to rescope at least, as Names will have changed
 -- + We don't expose stale results, although this might be preferable (i.e., we forget old results)
 -- + There aren't going to be that many modules, we can be a bit naive in the algorithms.
@@ -170,6 +172,7 @@ markModuleChanged =
 data WorkerState =
   WorkerState { _wsModules     :: ModuleStates
               , _wsDiagnostics :: Map ModuleSource [Diagnostic]
+              , _wsTokenizeTimerThread :: Maybe (Async ())
               , _wsProcessTimerThread :: Maybe (Async ())
               , _wsPassState   :: PassState -- for running the passes in Daedalus
               }
@@ -177,7 +180,7 @@ data WorkerState =
 makeLenses ''WorkerState
 
 initWorkerState :: PassState -> WorkerState
-initWorkerState = WorkerState mempty mempty Nothing
+initWorkerState = WorkerState mempty mempty Nothing Nothing
 
 newtype WorkerM a = WorkerM { getWorkerM :: StateT WorkerState IO a }
   deriving (Applicative, Functor, Monad
@@ -495,6 +498,21 @@ tcModule _mn _ms (m, _) deps = do
 -- -----------------------------------------------------------------------------
 -- Worker thread
 
+cancelTokenTimer :: WorkerM ()
+cancelTokenTimer = do
+  m_a <- use wsTokenizeTimerThread
+  void $ liftIO $ traverse cancel m_a
+  wsTokenizeTimerThread .= Nothing
+
+startTokenTimer :: ServerState -> J.NormalizedUri -> J.Int32 -> Text -> WorkerM ()
+startTokenTimer sst uri ver txt = do
+  cancelTokenTimer
+  a <- liftIO $ async $ do
+    let delayMicros = 100_000
+    threadDelay delayMicros
+    atomically $ writeTChan (workerChan sst) (FinishTokenizeReq uri ver txt)
+  wsTokenizeTimerThread .= Just a
+
 cancelProcessTimer :: WorkerM ()
 cancelProcessTimer = do
   m_a <- use wsProcessTimerThread
@@ -537,6 +555,11 @@ worker sst = void $ runWorkerM go (initWorkerState (passState sst))
           startProcessTimer sst delay
 
         TokenizeReq uri ver txt -> do
+          liftIO $ debugM "worker" "considering tokenization"
+          startTokenTimer sst uri ver txt
+
+        FinishTokenizeReq uri ver txt -> do
+          liftIO $ debugM "worker" "starting tokenization"
           addModuleFromRequest uri ver txt
           publishModules
 
