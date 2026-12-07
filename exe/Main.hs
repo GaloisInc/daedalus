@@ -147,6 +147,11 @@ handleOptions opts
 
   | JStoHTML <- optCommand opts = jsToHTML opts
 
+  | SaveRtsRust <- optCommand opts = ddlIO $
+    do let dir = fromMaybe "." (optOutDir opts)
+       createDirectoryIfMissing True dir
+       saveRtsRust dir
+
   | otherwise =
     do path <- getSpecPath
        mm <- ddlPassFromFile ddlLoadModule path
