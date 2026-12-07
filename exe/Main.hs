@@ -486,13 +486,7 @@ generateRust opts mm =
                       Rust.compileEntryName entryName
                 writeFile (src </> "main.rs") $ unlines [ "use daedalus_rts_rust as ddl;","pub fn main() { ddl::test_parser(" ++ entryPath ++ ") }" ]
             
-            when (optSaveRTS opts) $
-              do let save (x,b) =
-                       do
-                         let d = dir </> "rts-rust" </> takeDirectory x
-                         createDirectoryIfMissing True d
-                         BS.writeFile (dir </> "rts-rust" </> x) b
-                 mapM_ save rust_rts_files
+            when (optSaveRTS opts) $ saveRtsRust dir
             
             when (optSaveGluefactory opts) $
               do let save (x,b) =
@@ -764,3 +758,12 @@ dumpHTML jsData = vcat
   Just tscope  = lookup "scope.js" html_files
   Just tindex   = lookup "index.html" html_files
   bytes = text . BS8.unpack
+
+saveRtsRust :: FilePath -> IO ()
+saveRtsRust dir =
+  do let save (x, b) =
+           do
+             let d = dir </> "rts-rust" </> takeDirectory x
+             createDirectoryIfMissing True d
+             BS.writeFile (dir </> "rts-rust" </> x) b
+     mapM_ save rust_rts_files
