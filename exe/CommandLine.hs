@@ -563,7 +563,7 @@ cmdSaveRtsRustOptions = (\o -> o { optCommand = SaveRtsRust }, opts)
     , progOptions =
       [ helpOption
       ]
-    , progParamDocs = [ ("DIR", "The directory to save the RTS.") ]
+    , progParamDocs = [ ("DIR", "The directory to save the RTS (defaults to `.`).") ]
     , progParams    = \s o -> Right o { optOutDir = Just s }
     }
 
