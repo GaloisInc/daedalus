@@ -1,9 +1,12 @@
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE TypeOperators #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- More or less the features discussed as 'Language features' in the LSP spec.
 module Daedalus.LSP.LanguageFeatures where
 
+import           Control.Concurrent (threadDelay)
 import           Control.Lens
 import           Control.Monad (guard)
 import           Control.Monad.Reader
@@ -28,13 +31,21 @@ import           Daedalus.LSP.Monad
 import           Daedalus.LSP.Position
 import qualified Daedalus.LSP.SemanticTokens as SI
 
+import           System.Log.Logger (debugM)
+
 -- -----------------------------------------------------------------------------
 -- Semantic tokens (highlighting etc.)
 
 semanticTokens :: (Either J.ResponseError (J.SemanticTokens J.|? J.Null) -> ServerM ()) -> 
                   Maybe J.Range -> J.NormalizedUri -> ServerM ()
 semanticTokens resp m_range uri = do
-  e_mr <- uriToModuleState uri
+  -- If tokenization is broken or takes an unexpectedly long time, this backoff
+  -- (which runs in the server's main request/response thread) could block for
+  -- up to ~1 second. This doesn't seem to be an issue in practice, but if it
+  -- becomes one, we might want to have the worker thread do something other
+  -- than delete stale token information (as it currently does in
+  -- `Daedalus.LSP.Worker.worker`).
+  toksM <- backoff initDelayMicros fetchTokens
 
   -- caps <- getClientCapabilities
   let m_semcaps = Nothing -- caps ^. J.textDocument >>= view J.semanticTokens
@@ -50,7 +61,43 @@ semanticTokens resp m_range uri = do
   --   Just caps -> liftIO $ debugM "reactor.semanticTokens" $ "Caps " ++ show (caps ^. J.tokenTypes)
     
   -- We might want to cache these?
-  resp $ fmap (maybeToNull . SI.semanticTokens m_range m_semcaps) e_mr
+  case toksM of
+    Nothing ->
+      resp (Right (J.InR J.Null))
+    Just (Left err) ->
+      resp (Left err)
+    Just (Right toks) ->
+      case SI.semanticTokens m_range m_semcaps toks of
+        Left err ->
+          resp (Left (J.ResponseError (J.InR J.ErrorCodes_InternalError) err Nothing))
+        Right semtoks ->
+          resp (Right (J.InL semtoks))
+
+  where
+    fetchTokens =
+      uriToModuleState uri >>= \case
+        Left err ->
+          pure (Just (Left err))
+        Right ms ->
+          case passStatusToMaybe (ms ^. msTokens) of
+            Nothing -> pure Nothing
+            Just toks -> pure (Just (Right toks))
+
+    initDelayMicros = 4_000
+    maxDelayMicros = 512_000
+    backoff delayMicros action =
+      action >>= \case
+        Just r -> pure (Just r)
+        Nothing
+          | delayMicros > maxDelayMicros ->
+            do
+              liftIO $ debugM "server.tokens" "no tokens available"
+              pure Nothing
+          | otherwise ->
+            do
+              liftIO $ debugM "server.tokens" "waiting for tokens"
+              liftIO (threadDelay delayMicros)
+              backoff (delayMicros * 2) action
 
 -- -----------------------------------------------------------------------------
 -- Definition links

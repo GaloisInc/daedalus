@@ -1,4 +1,5 @@
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
+{-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RankNTypes #-}
@@ -116,10 +117,11 @@ requestTokenizeCurrent sst uri = do
 
 -- The workflow is this:
 -- 1. A message comes in telling us about a change to a file
--- 2. We lex the file and the set a wakeup for later (to debounce)
--- 3. Upon a wakeup, we parse any modules that need it, then scope/tc/etc as required.
+-- 2. We set a wakeup for later (to debounce)
+-- 3. Upon a wakeup, we lex the module
 
 -- Notes:
+-- + Parsing and {scope,type}checking occur only save, rather than on file change.
 -- + When a dep. changes we need to rescope at least, as Names will have changed
 -- + We don't expose stale results, although this might be preferable (i.e., we forget old results)
 -- + There aren't going to be that many modules, we can be a bit naive in the algorithms.
@@ -170,14 +172,15 @@ markModuleChanged =
 data WorkerState =
   WorkerState { _wsModules     :: ModuleStates
               , _wsDiagnostics :: Map ModuleSource [Diagnostic]
-              , _wsTimerThread :: Maybe (Async ())              
+              , _wsTokenizeTimerThread :: Maybe (Async ())
+              , _wsProcessTimerThread :: Maybe (Async ())
               , _wsPassState   :: PassState -- for running the passes in Daedalus
               }
 
 makeLenses ''WorkerState
 
 initWorkerState :: PassState -> WorkerState
-initWorkerState = WorkerState mempty mempty Nothing
+initWorkerState = WorkerState mempty mempty Nothing Nothing
 
 newtype WorkerM a = WorkerM { getWorkerM :: StateT WorkerState IO a }
   deriving (Applicative, Functor, Monad
@@ -340,6 +343,23 @@ addModuleFromRequest uri version txt = do
         Nothing -> panic "Couldn't get filename" []
   addModule filename ms txt
 
+stripModuleTokens :: FilePath -> WorkerM ()
+stripModuleTokens filename = do
+  let mn = snd (pathToModuleName filename)
+  mods <- use wsModules
+  case mods ^. at mn of
+    Nothing -> pure ()
+    Just mState ->
+      let mState' = mState { _msTokens = emptyPassStatus }
+       in wsModules . at mn .= Just mState'
+
+stripModuleTokensFromRequest :: J.NormalizedUri -> WorkerM ()
+stripModuleTokensFromRequest uri = do
+  let filename = case J.uriToFilePath (J.fromNormalizedUri uri) of
+        Just fp -> fp
+        Nothing -> panic "stripModuleTokensFromRequest" ["Couldn't get filename"]
+  stripModuleTokens filename
+
 -- ----------------------------------------------------------------------------------------
 -- Parsing
 
@@ -495,19 +515,34 @@ tcModule _mn _ms (m, _) deps = do
 -- -----------------------------------------------------------------------------
 -- Worker thread
 
-cancelTimer :: WorkerM ()
-cancelTimer = do
-  m_a <- use wsTimerThread
+cancelTokenTimer :: WorkerM ()
+cancelTokenTimer = do
+  m_a <- use wsTokenizeTimerThread
   void $ liftIO $ traverse cancel m_a
-  wsTimerThread .= Nothing
+  wsTokenizeTimerThread .= Nothing
 
-startTimer :: ServerState -> Int -> WorkerM ()
-startTimer sst ms = do
-  cancelTimer
+startTokenTimer :: ServerState -> J.NormalizedUri -> J.Int32 -> Text -> WorkerM ()
+startTokenTimer sst uri ver txt = do
+  cancelTokenTimer
+  a <- liftIO $ async $ do
+    let delayMicros = 100_000
+    threadDelay delayMicros
+    atomically $ writeTChan (workerChan sst) (FinishTokenizeReq uri ver txt)
+  wsTokenizeTimerThread .= Just a
+
+cancelProcessTimer :: WorkerM ()
+cancelProcessTimer = do
+  m_a <- use wsProcessTimerThread
+  void $ liftIO $ traverse cancel m_a
+  wsProcessTimerThread .= Nothing
+
+startProcessTimer :: ServerState -> Int -> WorkerM ()
+startProcessTimer sst ms = do
+  cancelProcessTimer
   a <- liftIO $ async $ do
     threadDelay (ms * 1000)
-    atomically $ writeTChan (workerChan sst) WakeUpReq
-  wsTimerThread .= Just a
+    atomically $ writeTChan (workerChan sst) FinishProcessReq
+  wsProcessTimerThread .= Just a
 
 publishDiags :: ServerState -> WorkerM ()
 publishDiags sst = do
@@ -534,16 +569,29 @@ worker sst = void $ runWorkerM go (initWorkerState (passState sst))
         ProcessReq uri ver delay txt -> do
           addModuleFromRequest uri ver txt
           publishModules
-          startTimer sst delay
+          startProcessTimer sst delay
 
         TokenizeReq uri ver txt -> do
+          liftIO $ debugM "worker" "considering tokenization"
+          -- To prevent the server from publishing stale token information, we
+          -- delete existing information from the server before tokenizing anew.
+          -- This implies the server may want/need to wait for token information
+          -- to become available when responding to a semantic token request;
+          -- see `Daedalus.LSP.LanguageFeatures.semanticTokens` for how we
+          -- approach this partiality.
+          stripModuleTokensFromRequest uri
+          publishModules
+          startTokenTimer sst uri ver txt
+
+        FinishTokenizeReq uri ver txt -> do
+          liftIO $ debugM "worker" "starting tokenization"
           addModuleFromRequest uri ver txt
           publishModules
 
         ClosedReq uri -> do
           let mFilename = J.uriToFilePath (J.fromNormalizedUri uri)
               mModuleName = snd . pathToModuleName <$> mFilename
-          cancelTimer
+          cancelProcessTimer
           case (mFilename, mModuleName) of
             (Just filename, Just mn) -> do
               exists <- liftIO $ doesFileExist filename
@@ -558,8 +606,8 @@ worker sst = void $ runWorkerM go (initWorkerState (passState sst))
           publishModules
           publishDiags sst
           
-        WakeUpReq -> do
-          cancelTimer
+        FinishProcessReq -> do
+          cancelProcessTimer
           runPasses
           publishModules
           publishDiags sst
@@ -567,7 +615,7 @@ worker sst = void $ runWorkerM go (initWorkerState (passState sst))
           modifying wsModules (fmap resetModulePassStatus)
 
         ReconfigureReq -> do
-          cancelTimer
+          cancelProcessTimer
           modifying wsModules
             (fmap markModuleChanged . Map.filter (not . isFileModule . view msSource))
           runPasses
