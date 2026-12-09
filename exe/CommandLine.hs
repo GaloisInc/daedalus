@@ -34,6 +34,7 @@ data Command =
   | Interp (Maybe FilePath)
   | JStoHTML
   | ShowHelp
+  | SaveRtsRust
     deriving Show
 
 data Backend = UseInterp | UseCore | UseVM | UsePGen Bool
@@ -204,6 +205,7 @@ commands =
   , ("compile-rust",  cmdCompileRustOptions)
   , ("json-to-html",  cmdJsonToHtmlOptions)
   , ("dump",          cmdDumpOptions)
+  , ("save-rts-rust", cmdSaveRtsRustOptions)
   ]
 
 options :: OptSpec Options
@@ -553,6 +555,18 @@ cmdCompileCPPOptions = (\o -> o { optCommand = CompileCPP }, opts)
       ]
     }
 
+cmdSaveRtsRustOptions :: CommandSpec
+cmdSaveRtsRustOptions = (\o -> o { optCommand = SaveRtsRust }, opts)
+  where
+  opts = optWithDDL
+    { progDescription = [ "Save the source code for the Daedalus Rust RTS." ]
+    , progOptions =
+      [ helpOption
+      ]
+    , progParamDocs = [ ("DIR", "The directory to save the RTS (defaults to `.`).") ]
+    , progParams    = \s o -> Right o { optOutDir = Just s }
+    }
+
 coreOptions :: [OptDescr Options]
 coreOptions =
   [ Option [] ["specialize-limit"]
@@ -682,6 +696,7 @@ impliedOptions opts0 =
         Interp {}       -> opts
         JStoHTML        -> opts
         ShowHelp        -> opts
+        SaveRtsRust     -> opts
 
   where
   opts = if optNoWarnUnbiased opts0
